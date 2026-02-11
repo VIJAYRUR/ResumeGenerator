@@ -1,0 +1,12 @@
+node_modules
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.git
+*.md
+!README.md
+test-db.js
+create-user.js
+db-migrate.js

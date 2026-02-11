@@ -1,15 +1,39 @@
 {
   "name": "resume-ai-backend",
-  "version": "1.0.0",
-  "description": "",
+  "version": "2.0.0",
+  "description": "AI-Powered Resume Generator with AWS RDS PostgreSQL Backend",
   "main": "server.js",
+  "type": "module",
   "scripts": {
+    "start": "node server.js",
+    "dev": "NODE_ENV=development node server.js",
+    "prod": "NODE_ENV=production node server.js",
+    "migrate": "node db-migrate.js",
+    "db:init": "node db-migrate.js",
+    "db:test": "node test-db.js",
+    "db:create-user": "node create-user.js",
+    "setup": "npm install && node db-migrate.js && node create-user.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
-  "keywords": [],
+  "keywords": [
+    "resume",
+    "generator",
+    "ai",
+    "aws",
+    "rds",
+    "postgresql",
+    "openai"
+  ],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=18.0.0",
+    "npm": ">=9.0.0"
+  },
   "dependencies": {
+    "@aws-sdk/client-rds": "^3.709.0",
+    "@aws-sdk/client-s3": "^3.709.0",
+    "@aws-sdk/client-secrets-manager": "^3.709.0",
     "bcrypt": "^6.0.0",
     "connect-pg-simple": "^10.0.0",
     "cors": "^2.8.5",
@@ -17,7 +41,7 @@
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "express-session": "^1.18.2",
-    "jsdom": "^27.4.0",
+    "jsdom": "^24.0.0",
     "node-fetch": "^3.3.2",
     "openai": "^6.17.0",
     "path": "^0.12.7",
@@ -25,5 +49,8 @@
     "pg": "^8.16.3",
     "playwright": "^1.58.0",
     "tiktoken": "^1.0.22"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.2"
   }
 }

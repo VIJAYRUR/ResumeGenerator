@@ -14,17 +14,85 @@ import fs from "fs";
 import fetch from "node-fetch";
 import { JSDOM } from "jsdom";
 
-
 dotenv.config();
 
 const app = express();
 
-// -------------------- DB --------------------
+// -------------------- AWS & Database Configuration --------------------
 const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+// Enhanced PostgreSQL pool configuration for AWS RDS
+const poolConfig = {
+  connectionString: process.env.DATABASE_URL,
+  min: parseInt(process.env.DB_POOL_MIN || "2"),
+  max: parseInt(process.env.DB_POOL_MAX || "10"),
+  connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT || "30000"),
+  idleTimeoutMillis: parseInt(process.env.DB_IDLE_TIMEOUT || "30000"),
+  statement_timeout: parseInt(process.env.DB_STATEMENT_TIMEOUT || "60000"),
+  // AWS RDS requires SSL
+  ssl: {
+    rejectUnauthorized: false, // Accept self-signed certs from AWS RDS
+  }
+};
+
+const pool = new Pool(poolConfig);
+
+// Database error handling
+pool.on("error", (err, client) => {
+  console.error("❌ Unexpected database pool error:", err);
+  // Don't exit the process, let the app try to recover
+});
+
+// Database connection health check
+pool.on("connect", (client) => {
+  console.log("✅ New database client connected");
+});
+
+// Test database connection on startup
+async function testDatabaseConnection() {
+  let retries = 5;
+  while (retries > 0) {
+    try {
+      const client = await pool.connect();
+      await client.query("SELECT NOW()");
+      client.release();
+      console.log("✅ Database connection established successfully");
+      return true;
+    } catch (err) {
+      retries--;
+      console.error(`❌ Database connection failed. Retries left: ${retries}`, err.message);
+      if (retries === 0) {
+        console.error("❌ Could not connect to database after multiple attempts");
+        return false;
+      }
+      // Wait 2 seconds before retrying
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
+  return false;
+}
 
 // -------------------- Middleware --------------------
-app.use(cors({ origin: "http://localhost:5000", credentials: true }));
+const allowedOrigins = [
+  "http://localhost:3000",
+  "http://localhost:5000",
+  process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+  process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null
+].filter(Boolean);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow requests with no origin (mobile apps, Postman, etc.)
+    if (!origin) return callback(null, true);
+    // Check if origin is allowed
+    if (allowedOrigins.some(allowed => origin.startsWith(allowed.replace('https://', 'https://').replace('http://', 'http://')))) {
+      callback(null, true);
+    } else {
+      callback(null, true); // Allow all for now - tighten in production
+    }
+  },
+  credentials: true
+}));
 app.use(express.json());
 
 // -------------------- Sessions (Postgres Store) --------------------
@@ -919,18 +987,86 @@ ${rawText}
 });
 
 
-// -------------------- Start --------------------
-// const PORT = process.env.PORT || 5000;
-// app.listen(PORT, () => {
-//   console.log(`Server running on http://localhost:${PORT}`);
-// });
-
-
+// -------------------- Start Server --------------------
 const PORT = process.env.PORT || 5000;
-const HOST = "0.0.0.0"; // listen on all interfaces
+const HOST = process.env.HOST || "0.0.0.0"; // listen on all interfaces
 
-app.listen(PORT, HOST, () => {
-   console.log(`Server running on:`);
-   console.log(`- Local:   http://localhost:${PORT}`);
-   console.log(`- Network: http://<YOUR_LAN_IP>:${PORT}`);
- });
+async function startServer() {
+  console.log("╔════════════════════════════════════════════╗");
+  console.log("║     Resume Generator API Server           ║");
+  console.log("║     AWS RDS PostgreSQL Edition             ║");
+  console.log("╚════════════════════════════════════════════╝\n");
+
+  // Test database connection before starting server
+  const dbConnected = await testDatabaseConnection();
+  if (!dbConnected) {
+    console.error("\n❌ Server startup aborted: Database connection failed");
+    console.error("📝 Please check:");
+    console.error("  1. .env file has correct DATABASE_URL");
+    console.error("  2. AWS RDS instance is running and accessible");
+    console.error("  3. Security groups allow connections from your IP");
+    console.error("  4. Database credentials are correct\n");
+    process.exit(1);
+  }
+
+  // Start Express server
+  const server = app.listen(PORT, HOST, () => {
+    console.log("\n✅ Server started successfully!");
+    console.log(`\n📍 Server running on:`);
+    console.log(`   - Local:   http://localhost:${PORT}`);
+    console.log(`   - Network: http://${HOST}:${PORT}`);
+    console.log(`\n🌍 Environment: ${process.env.NODE_ENV || "development"}`);
+    console.log(`📊 Database: AWS RDS PostgreSQL`);
+    console.log(`🔒 Session Store: PostgreSQL`);
+    console.log(`🤖 AI Provider: OpenAI GPT-4\n`);
+  });
+
+  // Graceful shutdown handling
+  const gracefulShutdown = async (signal) => {
+    console.log(`\n\n⚠️  ${signal} received. Starting graceful shutdown...`);
+
+    server.close(async () => {
+      console.log("✅ HTTP server closed");
+
+      try {
+        await pool.end();
+        console.log("✅ Database pool closed");
+        console.log("👋 Server shutdown complete\n");
+        process.exit(0);
+      } catch (err) {
+        console.error("❌ Error during database shutdown:", err);
+        process.exit(1);
+      }
+    });
+
+    // Force shutdown after 10 seconds
+    setTimeout(() => {
+      console.error("❌ Forceful shutdown after timeout");
+      process.exit(1);
+    }, 10000);
+  };
+
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+
+  // Handle uncaught errors
+  process.on("uncaughtException", (err) => {
+    console.error("❌ Uncaught Exception:", err);
+    gracefulShutdown("uncaughtException");
+  });
+
+  process.on("unhandledRejection", (reason, promise) => {
+    console.error("❌ Unhandled Rejection at:", promise, "reason:", reason);
+  });
+}
+
+// Start the server (only if not in Vercel serverless environment)
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error("❌ Failed to start server:", err);
+    process.exit(1);
+  });
+}
+
+// Export for Vercel serverless
+export default app;
